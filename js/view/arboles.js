@@ -1,0 +1,62 @@
+// Palmeras y abetos nevados de los estadios nuevos. Cada especie trae tres modelos: de cerca (hoja por hoja), de lejos y para el horizonte.
+// Son mallas opacas, sin texturas con transparencia: se instancian y se mecen con el mismo viento que el resto de árboles.
+import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+const V3 = THREE.Vector3, PI = Math.PI, TAU = PI * 2, mix = (a, b, u) => a + (b - a) * u, rng = n => () => { n = (n * 1664525 + 1013904223) >>> 0; return n / 4294967296; };
+const rgb = c => { const k = new THREE.Color(c); return [k.r, k.g, k.b]; }, mez = (a, b, u) => [mix(a[0], b[0], u), mix(a[1], b[1], u), mix(a[2], b[2], u)], por = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+/** Malla suelta: triángulos con normal y color por vértice. uv fija = sin moteado de hojas (madera, nieve). */
+export class Malla {
+  constructor() { this.p = []; this.n = []; this.c = []; this.u = []; }
+  v(p, n, c, hoja) { this.p.push(p[0], p[1], p[2]); const l = Math.hypot(n[0], n[1], n[2]) || 1; this.n.push(n[0] / l, n[1] / l, n[2] / l); this.c.push(c[0], c[1], c[2]); if (hoja) this.u.push((p[0] + p[2] * .35) / 2.2 + .3, (p[1] + p[2] * .5) / 2.2 + .3); else this.u.push(.02, .02); }
+  t(a, b, d, hoja) { this.v(...a, hoja); this.v(...b, hoja); this.v(...d, hoja); }
+  /** a, b, c, d en orden alrededor del cuadrado. Cada esquina = [posición, normal, color]. */
+  q(a, b, c, d, hoja) { this.t(a, b, c, hoja); this.t(a, c, d, hoja); }
+  geo() { const g = new THREE.BufferGeometry(), s = (k, a, n) => g.setAttribute(k, new THREE.Float32BufferAttribute(a, n)); s('position', this.p, 3); s('normal', this.n, 3); s('uv', this.u, 2); s('color', this.c, 3); return mergeVertices(g, 1e-3); }
+}
+/** Tronco con anillos: baja en escalones, como las cicatrices que dejan las hojas viejas. */
+function tronco(M, cv, r0, r1, anillos, lados, base, A, B) {
+  const n = anillos * 2, F = cv.computeFrenetFrames(n), p = new V3(), R = []; for (let j = 0; j <= n; j++) { const t = j / n, L = [], esc = j & 1 ? .90 : 1.12, r = (r0 + (r1 - r0) * t ** .7) * (1 + base * Math.exp(-t * 11)) * esc; cv.getPoint(t, p); for (let i = 0; i <= lados; i++) { const a = i / lados * TAU, N = F.normals[j], Q = F.binormals[j], x = Math.cos(a), y = Math.sin(a), d = [N.x * x + Q.x * y, N.y * x + Q.y * y, N.z * x + Q.z * y]; L.push([[p.x + d[0] * r, p.y + d[1] * r, p.z + d[2] * r], d, por(mez(A, B, Math.min(1, t * 1.3)), (j & 1 ? .50 : 1.12) * (.92 + .10 * Math.cos(a * 3 + j)) * (.70 + .30 * Math.min(1, t * 5)))]); } R.push(L); }
+  for (let j = 0; j < n; j++) for (let i = 0; i < lados; i++) M.q(R[j][i], R[j + 1][i], R[j + 1][i + 1], R[j][i + 1]);
+}
+/** nivel 0 = cerca · 1 = lejos · 2 = horizonte. var = porte (0 inclinada y alta, 1 más recta). */
+export function palmera(nivel, lo, va = 0) {
+  const M = new Malla(), r = rng(41 + va * 17), K = va ? [[0, -.4, 0], [-.35, 2.5, .1], [-.2, 5.2, .1], [.5, 7.9, 0]] : [[0, -.4, 0], [.2, 2.4, 0], [.9, 5.4, .15], [2.3, 8.9, .25]], cv = new THREE.CatmullRomCurve3(K.map(p => new V3(...p))), C = K[3];
+  if (nivel < 2) tronco(M, cv, .46, .25, nivel ? 4 : lo ? 7 : 11, nivel ? 5 : lo ? 6 : 8, .55, rgb('#8d6b48'), rgb('#c49f70')); else { const P = cv.getPoints(3); for (let j = 0; j < 3; j++) for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) { const w = k => { const q = k / 3 * TAU; return [Math.cos(q), 0, Math.sin(q)]; }, at = (o, k, e) => [[P[o].x + w(k)[0] * e, P[o].y, P[o].z + w(k)[2] * e], w(k), rgb('#a8845a')], e0 = .42 - j * .07, e1 = .35 - j * .07; M.q(at(j, a, e0), at(j + 1, a, e1), at(j + 1, b, e1), at(j, b, e0)); } }
+  const verde = [rgb('#4a8a34'), rgb('#74b03e'), rgb('#c0d85c')], seca = [rgb('#8f9440'), rgb('#aeb052'), rgb('#cbc46a')], NF = [lo ? 10 : 13, 10, 8][nivel], up = new V3(0, 1, 0), T = new V3(), S = new V3(), U = new V3();
+  for (let k = 0; k < NF; k++) {
+    const vieja = nivel < 2 && k >= NF - 2, u = k / NF, az = k * 2.39996 + r() * .3, el = vieja ? -.35 - r() * .3 : mix(1.18, .30, u ** .8) + (r() - .5) * .16, cae = vieja ? .9 : mix(1.55, 2.0, r()), L = (vieja ? 3.6 : mix(4.3, 5.3, r())) * (u < .25 ? .84 : 1), ca = Math.cos(az), sa = Math.sin(az), W = vieja ? seca : verde, tw = (r() - .5) * .5, luz = .92 + r() * .16;
+    // nervio: arco que sale hacia arriba y se vence por su peso
+    const m = nivel ? nivel > 1 ? 4 : 7 : 10, Q = []; let x = 0, y = 0; for (let j = 0; j <= m; j++) { const t = j / m, th = el - cae * t ** 1.25; Q.push([x, y, th]); x += Math.cos(th) * L / m; y += Math.sin(th) * L / m; }
+    const rib = t => { const f = Math.min(m - 1e-4, Math.max(0, t) * m), j = f | 0, w = f - j, a = Q[j], b = Q[j + 1]; const X = mix(a[0], b[0], w) + .16, Y = mix(a[1], b[1], w), th = mix(a[2], b[2], w); T.set(ca * Math.cos(th), Math.sin(th), sa * Math.cos(th)); S.set(-sa, 0, ca); U.crossVectors(S, T).normalize(); if (U.y < 0 && Math.abs(U.y) > .9) U.negate(); S.addScaledVector(U, tw * t).normalize(); return [C[0] + ca * X, C[1] + .1 + Y, C[2] + sa * X]; };
+    const nor = s => [U.x * .62 + S.x * s * .42 + ca * .12, U.y * .62 + S.y * s * .42 + .55, U.z * .62 + S.z * s * .42 + sa * .12], col = (t, e) => por(e < .5 ? mez(W[0], W[1], Math.min(1, t * 1.1 + e)) : mez(W[1], W[2], (e - .5) * 1.5 * (.45 + .55 * t)), luz * (.80 + .24 * t));
+    if (nivel) { // de lejos: dos tiras en diente de sierra que insinúan las hojas
+      for (const s of [-1, 1]) { let pa, pb; for (let j = 0; j <= m * 2; j++) { const t = j / (m * 2), o = rib(t), w = 1.45 * Math.sin(PI * (.10 + .84 * t)) ** .8 * (j & 1 ? 1.08 : .62), c0 = [o, nor(s * .3), col(t, .1)], c1 = [[o[0] + (S.x * s * .84 + T.x * .42 - up.x) * w, o[1] + (S.y * s * .84 + T.y * .42 - .52) * w, o[2] + (S.z * s * .84 + T.z * .42) * w], nor(s), col(t, .9)]; if (j) M.q(pa, pb, c1, c0, true); pa = c0; pb = c1; } }
+      continue;
+    }
+    { let a0; for (let j = 0; j <= m; j++) { const t = j / m, o = rib(t), w = .10 * (1 - t * .8), n = nor(0), e = [[o[0] + S.x * w, o[1] + S.y * w + .02, o[2] + S.z * w], n, por(W[1], .95)], g = [[o[0] - S.x * w, o[1] - S.y * w + .02, o[2] - S.z * w], n, por(W[2], .9)]; if (j) M.q(a0[0], a0[1], g, e); a0 = [e, g]; } }
+    const H = lo ? 8 : 13; for (let i = 0; i < H; i++) for (const s of [-1, 1]) { const t = .10 + (i + (s > 0 ? .25 : 0)) / H * .88, d = .036, a = rib(t - d), b = rib(t + d), o = rib(t), l = 1.72 * Math.sin(PI * (.13 + .77 * t)) ** .85 * (.92 + r() * .16) * (vieja ? .72 : 1), sw = .45 + t * .75, k1 = Math.cos(sw), k2 = Math.sin(sw), g = .40 + r() * .18 + t * .12, D = [S.x * s * k1 + T.x * k2, S.y * s * k1 + T.y * k2 - g, S.z * s * k1 + T.z * k2], w = .165 + .05 * Math.sin(PI * t), me = [o[0] + D[0] * l * .52, o[1] + D[1] * l * .46, o[2] + D[2] * l * .52], ti = [o[0] + D[0] * l, o[1] + D[1] * l * 1.04 - .05, o[2] + D[2] * l], n = nor(s), n2 = [n[0], n[1] - .15, n[2]];
+      const A = [a, nor(s * .3), col(t, .05)], B = [b, nor(s * .3), col(t, .15)], C1 = [[me[0] + T.x * w, me[1] + T.y * w, me[2] + T.z * w], n, col(t, .62)], D1 = [[me[0] - T.x * w, me[1] - T.y * w, me[2] - T.z * w], n2, col(t, .44)]; M.q(A, B, C1, D1, true); M.t(D1, C1, [ti, n, col(t, 1)], true); }
+  }
+  if (nivel < 1) for (let i = 0; i < (lo ? 3 : 5); i++) { const a = i / 5 * TAU + .4, g = new THREE.IcosahedronGeometry(.27, lo ? 0 : 1), P = g.attributes.position, c = rgb(i & 1 ? '#7a5233' : '#8fae3e'), o = [C[0] + Math.cos(a) * .36, C[1] - .22 - (i & 1) * .12, C[2] + Math.sin(a) * .36]; for (let j = 0; j < P.count; j += 3) M.t(...[0, 1, 2].map(e => { const q = [P.getX(j + e), P.getY(j + e) * 1.12, P.getZ(j + e)]; return [[o[0] + q[0], o[1] + q[1], o[2] + q[2]], q, por(c, .85 + .5 * Math.max(0, q[1]))]; })); }
+  return M.geo();
+}
+/** Abeto cargado de nieve: pisos de ramas que se vencen por el peso, con el verde asomando por debajo de cada almohadón. */
+export function abeto(nivel, lo) {
+  const M = new Malla(), r = rng(77), V = [rgb('#184f38'), rgb('#2b7a48'), rgb('#5ea660')], N = [rgb('#b9d0f7'), rgb('#eef5ff')], TR = rgb('#7d5138'), mg = (c, k) => por(c, k);
+  { const n = [lo ? 6 : 8, 5, 3][nivel]; for (let i = 0; i < n; i++) { const w = k => { const a = k / n * TAU; return [Math.cos(a), 0, Math.sin(a)]; }, f = (k, y, e, c) => [[w(k)[0] * e, y, w(k)[2] * e], w(k), mg(TR, c)]; M.q(f(i, -.3, .62, .62), f(i, 2.4, .40, .95), f(i + 1, 2.4, .40, .95), f(i + 1, -.3, .62, .62)); } }
+  const P = [[1.62, 3.15, 2.5], [3.00, 2.78, 2.3], [4.32, 2.36, 2.1], [5.56, 1.92, 1.9], [6.72, 1.46, 1.75], [7.78, .98, 1.6]], pisos = nivel > 1 ? [[1.1, 3.0, 3.6], [3.6, 2.35, 3.4], [6.0, 1.55, 3.4]] : nivel ? [[1.2, 3.1, 3.0], [3.1, 2.65, 2.8], [4.9, 2.05, 2.6], [6.7, 1.35, 2.6]] : P;
+  if (nivel) { pisos.forEach(([y, R, h], i) => { const n = nivel > 1 ? 5 : 8, off = i * .7, A = [0, y + h, 0], pt = (j, e, dy, k) => { const a = j / (n * 2) * TAU + off, q = (j & 1 ? .80 : 1.12) * R * e; return [Math.cos(a) * q, y + dy + (j & 1 ? .16 : -.10) * k, Math.sin(a) * q]; }; for (let j = 0; j < n * 2; j++) { const a = pt(j, 1, 0, 1), b = pt(j + 1, 1, 0, 1), na = [a[0], R * .75, a[2]], nb = [b[0], R * .75, b[2]]; M.t([A, [0, 1, 0], mg(V[1], .74)], [b, nb, mg(V[j & 1 ? 2 : 1], .72)], [a, na, mg(V[j & 1 ? 1 : 2], .72)], true); const c = pt(j, .74, h * .24, 1.6), d = pt(j + 1, .74, h * .24, 1.6), T = [0, y + h + .12, 0]; M.t([T, [0, 1, 0], N[1]], [d, [d[0], R * .95, d[2]], N[j & 1 ? 1 : 0]], [c, [c[0], R * .95, c[2]], N[j & 1 ? 0 : 1]]); } }); return M.geo(); }
+  pisos.forEach(([y, R, h], i) => { const n = (lo ? 7 : 9) - (i >> 1); for (let k = 0; k < n; k++) {
+    const a = (k + (i & 1 ? .5 : 0) + (r() - .5) * .22) / n * TAU, ca = Math.cos(a), sa = Math.sin(a), L = R * (.90 + r() * .22), cae = .58 + r() * .22, luz = .90 + r() * .18, sg = lo ? 3 : 4;
+    // perfil de la rama: nace arriba, se curva hacia abajo y levanta un poco la punta
+    const eje = s => [s * L, y + h * .62 * (1 - s) ** 1.35 - cae * Math.sin(s * PI * .62) * .5 + (s > .8 ? (s - .8) * .5 : 0)], an = s => L * .60 * Math.sin(PI * (.16 + .80 * s)) ** 1.1 * (3.0 / n + .42);
+    const fila = (s, dy, kw, lado, dn, C) => { const [x, yy] = eje(s), w = an(s) * kw; return [-1, 0, 1].map(e => { const o = e * w, px = ca * x - sa * o, pz = sa * x + ca * o; return [[px, yy + dy - Math.abs(e) * (dn * (.35 + w * .42) + (lado ? dy * .55 : 0)), pz], [ca * .55 - sa * e * (lado || .75), lado && e ? .62 : .82, sa * .55 + ca * e * (lado || .75)], C(s, e)]; }); };
+    const cose = (F, hoja) => { for (let j = 0; j + 1 < F.length; j++) for (const e of [0, 1]) M.q(F[j][e], F[j][e + 1], F[j + 1][e + 1], F[j + 1][e], hoja); };
+    const G = []; for (let j = 0; j <= sg; j++) { const s = .10 + j / sg * .90; G.push(fila(s, 0, 1, 0, 1, (s, e) => mg(mez(V[0], V[e ? 2 : 1], s * (e ? .95 : .7)), luz * (.62 + .42 * s)))); } cose(G, true);
+    if (!lo) for (let j = 0; j < sg; j++) for (const e of [0, 2]) { const g = G[j][e], q = G[j + 1][e], s = e - 1, m = [0, 1, 2].map(i => (g[0][i] + q[0][i]) / 2); M.t(g, q, [[m[0] - sa * s * .34 + ca * .20, m[1] - .20 - r() * .12, m[2] + ca * s * .34 + sa * .20], [g[1][0], .5, g[1][2]], mg(V[j & 1 ? 1 : 2], luz * (.80 + r() * .2))], true); } // dientes de agujas a lo largo del canto
+    { const f = G[sg], t = eje(1.0), px = L * 1.13; M.t(f[0], f[1], [[ca * px, t[1] + .03, sa * px], [ca, .8, sa], mg(V[2], luz)], true); M.t(f[1], f[2], [[ca * px, t[1] + .03, sa * px], [ca, .8, sa], mg(V[2], luz)], true); for (const e of [0, 2]) { const g = G[sg - 1][e], q = f[e], s = e - 1; M.t(g, q, [[(g[0][0] + q[0][0]) / 2 - sa * s * .30 + ca * .16, (g[0][1] + q[0][1]) / 2 - .16, (g[0][2] + q[0][2]) / 2 + ca * s * .30 + sa * .16], q[1], mg(V[2], luz * .92)], true); } } // agujas que rematan la punta
+    /* almohadón de nieve sobre la rama: más estrecho que ella, para que entre uno y otro asome el verde */ const W = [], nv = .24 + r() * .13, kw = .60 + r() * .10, fin = .74 + r() * .12; for (let j = 0; j <= sg; j++) { const s = .05 + j / sg * (fin - .05); W.push(fila(s, nv * (j === sg ? .62 : 1), j === sg ? kw * .74 : kw, 1.15, .92, (s, e) => mez(N[1], N[0], e ? .75 : 0))); } cose(W); { const f = W[sg], u = fin + .10, t = eje(u), q = [[ca * L * u, t[1] + .03, sa * L * u], [ca, .35, sa], N[0]]; M.t(f[0], f[1], q); M.t(f[1], f[2], q); }
+  } });
+  for (const [y, R, h, c, hoja] of [[8.50, .66, 1.75, V[1], true], [9.18, .36, 1.22, N[1], false]]) for (let j = 0; j < 7; j++) { const f = k => { const a = k / 7 * TAU; return [[Math.cos(a) * R, y - (k & 1) * .1, Math.sin(a) * R], [Math.cos(a), .6, Math.sin(a)], mg(c, .92)]; }; M.t([[0, y + h, 0], [0, 1, 0], c], f(j + 1), f(j), hoja); }
+  return M.geo();
+}

@@ -1,0 +1,18 @@
+// Estudio de la personalización: el prado es una sola imagen y encima solo se dibujan el modelo y su sombra. Mucho más ligero que levantar una isla.
+import * as THREE from 'three';
+const IW = 1672, IH = 941, CX = 845, FEET = 630; // medidas del cuadro y punto donde apoya el modelo
+export class Studio {
+  constructor(scene, q, img) {
+    const t = this.tex = new THREE.Texture(img); t.colorSpace = THREE.SRGBColorSpace; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter; if (Studio.bm) { t.image = Studio.bm; t.flipY = false; /* ya viene decodificada y girada */ } const ok = () => { t.needsUpdate = true; this.on?.(); }; if (Studio.bm || img.complete && img.naturalWidth) ok(); else img.addEventListener('load', ok, { once: true }); scene.background = t;
+    const n = [512, 1024, 1024, 2048][q.id], sun = this.sun = new THREE.DirectionalLight('#fff0d4', 4.7); sun.position.set(-6.2, 9.4, 7.6); sun.castShadow = true; sun.shadow.mapSize.set(n, n); Object.assign(sun.shadow.camera, { left: -2.9, right: 2.9, top: 2.9, bottom: -2.4, near: 2, far: 26 }); sun.shadow.bias = -.0007; sun.shadow.normalBias = .02; sun.shadow.intensity = .80; sun.shadow.radius = 3; this.hemi = new THREE.HemisphereLight('#cfe3ff', '#b6c886', .94); /* cielo arriba y rebote verde del prado abajo: las sombras tienen color, no quedan grises */ scene.add(sun, sun.target, this.hemi);
+    const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'), g = x.createRadialGradient(64, 64, 6, 64, 64, 64); g.addColorStop(0, 'rgba(22,52,6,.90)'); g.addColorStop(.42, 'rgba(28,62,8,.62)'); g.addColorStop(.75, 'rgba(36,76,10,.24)'); g.addColorStop(1, 'rgba(40,84,12,0)'); /* núcleo oscuro donde de verdad apoya y halo ancho alrededor */ x.fillStyle = g; x.fillRect(0, 0, 128, 128); const bt = this.bt = new THREE.CanvasTexture(c); bt.colorSpace = THREE.SRGBColorSpace;
+    this.blob = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: bt, transparent: true, depthWrite: false, toneMapped: false })); this.blob.position.y = .004; this.blob.renderOrder = -2; this.floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14).rotateX(-Math.PI / 2), new THREE.ShadowMaterial({ color: '#173a05', opacity: .40, transparent: true, depthWrite: false })); this.floor.receiveShadow = true; this.floor.renderOrder = -1; scene.add(this.blob, this.floor);
+  }
+  /** Decodifica el prado fuera del hilo principal; si el navegador no sabe, se usa la imagen tal cual. */
+  static async trae(img) { if (Studio.bm) return; try { if (!img.complete || !img.naturalWidth) await img.decode(); const b = await createImageBitmap(img, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); if (b.width === img.naturalWidth) Studio.bm = b; } catch { /* camino de siempre */ } }
+  /** Coloca el cuadro: los pies del modelo caen en (x, y) de la pantalla y la imagen siempre llena todo. top = alto de la barra. */
+  place(W, H, x, y, top) { const s = Math.max(W / IW, (y - top) / FEET, (H - y) / (IH - FEET)), t = this.tex, X = Math.min(0, Math.max(W - IW * s, x - CX * s)), Y = y - FEET * s; t.repeat.set(W / (IW * s), H / (IH * s)); t.offset.set(-X / (IW * s), 1 - (H - Y) / (IH * s)); }
+  /** Sombra al pie: w × l metros, girada con el modelo; se aclara si el modelo se eleva. */
+  foot(w, l, yaw, up = 0) { const k = Math.max(0, 1 - up * .8); this.blob.scale.set(w * (1 + up * .3), 1, l * (1 + up * .3)); this.blob.rotation.y = yaw; this.blob.material.opacity = k; }
+  dispose() { this.tex.dispose(); this.bt.dispose(); this.sun.dispose(); for (const o of [this.blob, this.floor]) { o.geometry.dispose(); o.material.dispose(); } }
+}

@@ -1,0 +1,88 @@
+// El tornado de La Granja: embudo de niebla y polvo, jirones que lo envuelven, hojas, paja y motas arrastradas, rollos de heno, relámpagos y luz de tormenta.
+// Está hecho como la nieblina de Cumbres Heladas (velos suaves y aire que se cierra con la distancia), pero en grises y beige y girando.
+// Todo el movimiento ocurre en la GPU; la CPU solo cambia unos pocos números por cuadro. La zona donde se pelea queda siempre despejada:
+// la pared y los velos van por detrás de los rivales, por debajo o por encima, y se desvanecen al acercarse a la cámara.
+import * as THREE from 'three';
+import { CFG } from '../config.js';
+import { SUN } from './sky.js';
+import { bale } from './farm.js';
+const V2 = THREE.Vector2, OUT = '\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n', PROF = [[-2, 7], [3, 9], [8, 16], [13, 30], [19, 43], [27, 49], [36, 53], [50, 60], [96, 88]], S = CFG.storm;
+const AIRE = new THREE.Color('#b1a99d'), KEY = new THREE.Color('#dccfb8'), HEMI = new THREE.Color('#b9b7b2'), SUELO = new THREE.Color('#a08f74'), rng = n => () => { n = (n * 1664525 + 1013904223) >>> 0; return n / 4294967296; };
+const radius = `float radio(float y){ return y<13.?mix(9.,30.,smoothstep(0.,14.,y)):y<27.?mix(29.,49.,smoothstep(11.,27.,y)):49.+(y-27.)*.5; }`;
+/** Tono del polvo según cuánta luz recibe (l) y cuánto le da el sol (s): gris en la sombra, beige en los bordes iluminados. */
+const TONO = `vec3 tono(float l,float s){ vec3 c=mix(vec3(.165,.160,.158),vec3(.400,.372,.335),smoothstep(.04,.52,l)); return mix(c,vec3(.860,.765,.610),smoothstep(.40,1.,l)*(.42+.58*s)); }`;
+/** Bruma: textura repetible que se cocina una sola vez en la GPU. r = espesor en bocanadas · g = luz con su propia sombra. */
+export function bruma(r, noise, n) {
+  const rt = new THREE.WebGLRenderTarget(n, n, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping }), g = new THREE.PlaneGeometry(2, 2), m = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { n: { value: noise } }, vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=vec4(position.xy,0.,1.); }',
+    fragmentShader: `uniform sampler2D n; varying vec2 u; float N(vec2 p,float l){ float e=exp2(l)/256.*.36; return (textureLod(n,p+vec2(e,e*.4),l).r+textureLod(n,p+vec2(-e*.4,e),l).r+textureLod(n,p+vec2(-e,-e*.4),l).r+textureLod(n,p+vec2(e*.4,-e),l).r)*.25; }
+      /* celdas redondas (Worley repetible): cada punto infla una bocanada; el azar sale del canal b del ruido */
+      vec2 az(ivec2 c,int k){ c=((c%k)+k)%k; return vec2(texelFetch(n,(c*7+ivec2(k,3*k))&255,0).b,texelFetch(n,(c*11+ivec2(97+k,53))&255,0).b); }
+      float W(vec2 p,int k){ p*=float(k); ivec2 c=ivec2(floor(p)); vec2 f=fract(p); float s=0.; for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ vec2 g=vec2(x,y), d=g+.15+.70*az(c+ivec2(x,y),k)-f; s+=exp(-dot(d,d)*7.5); } return s/(1.+s)*1.55; }
+      float E(vec2 p){ vec2 w=vec2(N(p+.13,4.8),N(p+vec2(.57,.21),4.8))-.5, q=p+w*.14; return N(q+.3,4.8)*.34+W(q,5)*.40+W(q+w*.05,11)*.25+W(q-w*.06,23)*.13-.10; }
+      void main(){ float h=E(u), l=0.; vec2 d=normalize(vec2(-.45,1.)); for(int i=1;i<=4;i++) l+=max(0.,E(u+d*float(i)*.024)-h-float(i)*.014)*(1.2-float(i)*.2); float s=.52+(h-E(u+d*.034))*1.5+(h-E(u+d*.014))*1.1-l*.55; s=clamp(mix(s,s*(.50+.85*h),.65),0.,1.); gl_FragColor=vec4(smoothstep(.10,.92,h),s,h,1.); }` });
+  const sc = new THREE.Scene(), o = new THREE.Mesh(g, m), a = r.getRenderTarget(); o.frustumCulled = false; sc.add(o); r.setRenderTarget(rt); r.render(sc, new THREE.Camera()); r.setRenderTarget(a); g.dispose(); m.dispose(); rt.texture.anisotropy = n > 256 ? 2 : 1; return rt;
+}
+export class StormView {
+  constructor(scene, q, noise, light, sky, r) {
+    this.light = light; this.sky = sky; this.fog = scene.fog; this.f0 = scene.fog.color.clone(); this.fn = this.fog.near; this.scene = scene; this.e0 = scene.environmentIntensity; this.fl = 0; this.nx = 6; this.k = -1; this.key = light.dyn ? light.sun : light.fix; this.i0 = this.key.intensity; this.hi0 = light.hemi.intensity; this.c0 = this.key.color.clone(); this.h0 = light.hemi.color.clone(); this.hg = light.hemi.groundColor.clone(); this.g = new THREE.Group(); scene.add(this.g); const B = this.rt = bruma(r, noise, q.lo ? 256 : 512);
+    const U = this.u = { t: { value: 0 }, k: { value: 0 }, g: { value: 0 }, f: { value: 0 }, n: { value: B.texture }, m: { value: 0 }, w: { value: 0 }, r: { value: 1 }, z: { value: 0 }, c: { value: new THREE.Vector3() }, a: { value: AIRE.clone() } }, sol = `vec3(${SUN.x.toFixed(3)},${SUN.y.toFixed(3)},${SUN.z.toFixed(3)})`, geo = new THREE.LatheGeometry(new THREE.SplineCurve(PROF.map(p => new V2(p[1], p[0]))).getPoints(q.lo ? 14 : 24), q.lo ? 36 : 64);
+    { const p = geo.attributes.position, n = p.count, f = (q.lo ? 14 : 24) + 1, v = new Float32Array(n), e = new Float32Array(n * 2), R = i => Math.hypot(p.getX(i), p.getZ(i)); /* cuánto se recorre la pared medido en vueltas: así las bocanadas son redondas arriba y abajo, no se estiran */ for (let i = 0; i < n; i++) if (i % f) v[i] = v[i - 1] + Math.hypot(R(i) - R(i - 1), p.getY(i) - p.getY(i - 1)) / (R(i) + R(i - 1)) / Math.PI; for (let i = 0; i < n; i++) { const j = i % f, a = j ? i - 1 : i, b = j < f - 1 ? i + 1 : i, u = (b - a) / (f - 1); e[i * 2] = (R(b) - R(a)) / u; e[i * 2 + 1] = (p.getY(b) - p.getY(a)) / u; } geo.setAttribute('v', new THREE.BufferAttribute(v, 1)); geo.setAttribute('e', new THREE.BufferAttribute(e, 2)); }
+    // Pared: desde dentro queda detrás de los rivales, nunca delante. Vista desde fuera se aclara para no taparlos. La bruma da la vuelta entera y además se tuerce:
+    // abajo corre más que arriba. Para que no se estire sin fin se leen dos momentos y se funden uno en otro.
+    this.wall = (q.id > 1 ? [1, 1.13] : [1]).map((s, i) => { const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: U, defines: { CAPA: i, FINO: q.id > 0 && !i ? 1 : 0, DOS: q.id > 0 && !i ? 1 : 0 }, vertexShader: `attribute float v; attribute vec2 e; uniform float g,r,t,z,f; uniform vec3 a; varying vec2 u; varying vec4 X; varying vec3 M,A; varying float H,K; /* lo que cambia despacio se calcula por vértice, no por píxel */ void main(){ u=uv; H=v; vec3 p=position; float sb=smoothstep(uv.y-.15,uv.y+.25,g*1.3); p.xz*=mix(.12,1.,sb)*r*${s.toFixed(2)}; p.y=mix(-2.,p.y,min(1.,g*1.25)); vec4 q=modelViewMatrix*vec4(p,1.); float D=-q.z, h=uv.y; float lg=length(position.xz), j=clamp((g*1.3-uv.y+.15)/.4,0.,1.); vec2 T=vec2(e.x*mix(.12,1.,sb)-lg*.88*15.*j*(1.-j),e.y*min(1.,g*1.25)), d2=position.xz/lg; /* pendiente real de la pared también mientras crece */ K=abs(dot(normalize(normalMatrix*vec3(d2.x*T.y,-T.x*r,d2.y*T.y)),normalize(q.xyz)));
+        float s=.5-.5*dot(normalize(p.xz),normalize(${sol}.xz)); /* la cara de dentro que mira al sol es la clara; la otra queda a contraluz */ float br=sin(6.28318*(uv.x*${i ? '1.' : '2.'}+H*2.6-t*${i ? '.052' : '.074'})); /* dos brazos anchos en espiral */
+        X=vec4(s,br,p.y,smoothstep(0.,.13,h)*(1.-smoothstep(.70,1.,h))*g*${i ? '.62' : '1.'}*mix(.74,1.,z)*mix(${i ? '.40' : '.64'},1.,smoothstep(.30,.50,h))); /* la parte de abajo deja ver la granja */ X.w*=smoothstep(4.,20.,D)*smoothstep(.72,1.,sb); /* al nacer, la niebla se abre de abajo arriba sin que se vea el doblez */
+        float ab=(1.-smoothstep(.06,.46,h))*.75, ar=mix(1.,.72,smoothstep(.55,1.,h)), lj=smoothstep(26.,120.,D)*.42; M=mix(vec3(1.),vec3(1.10,.98,.80),ab)*ar*(1.-lj)*mix(.80,1.,z); /* de lejos, algo más oscura: se recorta contra el cielo */ A=vec3(.045,.030,.008)*ab*ar*(1.-lj)+a*lj+vec3(.16,.17,.18)*f; /* abajo más tierra, arriba más sombra, lejos más aire */ gl_Position=projectionMatrix*q; }`,
+      fragmentShader: `uniform sampler2D n; uniform float t,f,z; varying vec2 u; varying vec4 X; varying vec3 M,A; varying float H,K; ${TONO}
+      void main(){ vec2 b=vec2(u.x*${i ? '2.' : '3.'}-t*${i ? '.068' : '.111'}+H*${i ? '.9' : '1.5'},H*${i ? '2.4' : '3.6'}-t*.016+${i ? '.37' : '0.'}); float l=mix(2.3,.7,min(1.,u.y*2.4)); /* abajo, más difuminada */
+        #if DOS
+          float h=u.y, T=${i ? '11.' : '8.'}, o=t/T, x=fract(o), y=fract(o+.5), k=${i ? '.05' : '.09'}*(1.-h)*(1.-h)*T;
+          vec2 e=mix(texture2D(n,b-vec2(k*(x-.5),0.)+floor(o)*.37,l).rg,texture2D(n,b-vec2(k*(y-.5),0.)+floor(o+.5)*.37+.5,l).rg,abs(x*2.-1.));
+        #else
+          vec2 e=texture2D(n,b,l).rg;
+        #endif
+        #if FINO
+          float w=texture2D(n,vec2(u.x*6.-t*.24+H*3.,H*7.+.2),l).g-.46; e+=w*vec2(.10,.15); /* bocanadas menores, algo más deprisa */
+        #endif
+        e+=X.y*vec2(.13,.075); float al=mix(.34,.95,smoothstep(.12,.62,e.x))*X.w*smoothstep(.02,mix(.13,.34,z),K)*smoothstep(.2,5.,X.z); /* de canto o al tocar el suelo se desvanece: no deja filo */ if(al<.004) discard;
+        vec3 c=tono(e.y*(.62+.50*X.x)+.06,X.x)*M+A+f*e.x*.48; gl_FragColor=vec4(c,al); ${OUT} }` })); m.frustumCulled = false; m.renderOrder = 6 - i; m.visible = false; this.g.add(m); return m; });
+    const quad = () => { const b = new THREE.InstancedBufferGeometry(); b.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); b.setIndex([0, 1, 2, 0, 2, 3]); return b; }, r1 = rng(41);
+    // Jirones: antes del tornado cruzan el campo a ras de suelo con las rachas; después los chupa el embudo y dan vueltas con él, por debajo, por encima y pegados a la pared
+    { const n = [5, 9, 15, 22][q.id], b = quad(); b.setAttribute('s', new THREE.InstancedBufferAttribute(Float32Array.from({ length: n * 4 }, (_, i) => i % 4 === 3 ? (i >> 2) / n : r1()), 4)); b.instanceCount = n;
+      this.jir = new THREE.Mesh(b, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: U, vertexShader: `attribute vec4 s; uniform float t,k,m,w,r; uniform vec3 c; varying vec2 u,q; varying float al,l,wy; ${radius}
+        void main(){ const float B=84.; vec3 A=vec3(s.x*B+w*(.62+s.z*.3),1.6+s.y*4.2,s.z*B-w*.26); A.xz=mod(A.xz-c.xz+B*.5,B)-B*.5+c.xz;
+          float y=s.w<.56?3.+s.y*13.:s.w<.78?24.+s.y*13.:42.+s.y*20., g=s.x*6.2832+t*(.46+.30*(1.-min(1.,y/60.))+s.z*.12), R=radio(y)*r*(s.w<.56?.50+s.z*.58:1.03+s.z*.12); y+=sin(t*.5+s.x*20.)*1.4; float M=smoothstep(s.y*.4,s.y*.4+.6,m); vec3 p=mix(A,vec3(sin(g)*R,y,cos(g)*R),M);
+          vec3 T=mix(vec3(.92,0.,-.38),vec3(cos(g),.10,-sin(g)),M); vec4 v=viewMatrix*vec4(p,1.); vec2 e=(viewMatrix*vec4(T,0.)).xy; float d=-v.z, z=.85+s.z*.55; e=e*(e.x<0.?-1.:1.)+vec2(.35,0.); e=normalize(e); u=position.xy; q=position.xy*vec2(.24,.15)+s.xy*5.+vec2(-t*.018,t*.006); vec2 S=u*mix(vec2(13.,4.6),vec2(19.,9.),M)*z; vec2 o=vec2(S.x*e.x-S.y*e.y,S.x*e.y+S.y*e.x); v.xy+=o; wy=p.y+dot(viewMatrix[1].xy,o); /* altura real de cada punto: se disuelve antes de tocar el suelo y no deja corte */
+          al=smoothstep(7.,24.,d)*mix(k*.62*(1.-smoothstep(B*.32,B*.49,d)),s.w<.56?.60:.54,M); l=.5+.5*dot(normalize(p.xz+.01),-normalize(${sol}.xz)); gl_Position=al<.004?vec4(2.,2.,2.,1.):projectionMatrix*v; }`,
+      fragmentShader: `uniform sampler2D n; uniform float f; uniform vec3 a; varying vec2 u,q; varying float al,l,wy; ${TONO} void main(){ vec3 b=texture2D(n,q).rgb; float e=1.-smoothstep(.10,1.,dot(u,u)), m=e*smoothstep(.10,.72,b.r+e*.26)*al*smoothstep(.1,4.2,wy); if(m<.004) discard; vec3 c=mix(tono(b.g*.92+.16+u.y*.10,l),a,.30)*vec3(1.05,1.,.93)+f*.22; gl_FragColor=vec4(c,m); ${OUT} }` })); this.jir.frustumCulled = false; this.jir.visible = false; this.jir.renderOrder = 7; this.g.add(this.jir); }
+    // Hojas, paja y motas de polvo: un solo dibujo. Primero cruzan con el viento y luego suben en espiral. c4.w = clase: 0 hoja · 1 paja · 2 polvo
+    const N = this.N = [110, 200, 330, 520][q.id], b = quad(), T = ['#7c9440', '#98a04e', '#b98f45', '#a8703a', '#8a6a42', '#c9a45a']; b.setAttribute('s', new THREE.InstancedBufferAttribute(Float32Array.from({ length: N * 4 }, r1), 4)); const C = new Float32Array(N * 4), c = new THREE.Color(); for (let i = 0; i < N; i++) { const j = i % 9, l = j < 4 ? 0 : j < 5 ? 1 : 2; c.set(l === 1 ? '#e3cc8a' : l ? (i & 1 ? '#d6c6a4' : '#b8ad9c') : T[r1() * T.length | 0]).toArray(C, i * 4); C[i * 4 + 3] = l; } b.setAttribute('c4', new THREE.InstancedBufferAttribute(C, 4)); b.instanceCount = N;
+    this.bits = new THREE.Mesh(b, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: U, vertexShader: `attribute vec4 s,c4; uniform float t,k,m,w,r; uniform vec3 c,a; varying vec3 C; varying vec2 u; varying float L,al; ${radius}
+      void main(){ const float B=70.; vec3 p=s.xyz*B; p.x+=w*(.8+s.w*.5); p.z-=w*(.35+s.w*.2); p.y+=sin(t*1.3+s.w*40.)*2.5; p=mod(p-c+B*.5,B)-B*.5+c; p.y=max(p.y,.4+s.y*2.);
+        float h=fract(s.z+t*(.030+s.w*.045)), y=1.+h*54., g=s.x*6.2832+t*(.75+s.y*.70), R=radio(y)*r*(s.w<.16?.35+s.y*.4:.84+s.y*.30), M=smoothstep(s.w*.5,s.w*.5+.5,m); p=mix(p,vec3(sin(g)*R,y+sin(t*2.+s.w*50.)*.7,cos(g)*R),M);
+        vec3 V=normalize(mix(vec3(.90,.05,-.40),vec3(cos(g),.16,-sin(g)),M)), X, Y; float d=distance(p,cameraPosition), z; u=position.xy; L=c4.w;
+        if(L<1.5){ float q=t*(2.4+s.x*4.)+s.y*30., e=s.z*20.+t*(.8+s.y*1.6); X=vec3(cos(e)*cos(q),sin(q),sin(e)*cos(q)); Y=normalize(vec3(-sin(e),.25,cos(e))); z=L<.5?.30+s.w*.27:.38+s.w*.20; X*=L<.5?.62:.10; C=c4.rgb*(.66+.34*abs(X.y+Y.y*.4)); al=1.; }
+        else { Y=V; X=normalize(cross(V,p-cameraPosition)); z=.55+s.w*1.1; X*=.055+s.y*.05; C=c4.rgb; al=(.30+.35*s.x)*(1.-smoothstep(40.,85.,d)); } /* mota: un trazo suave en el sentido del viento */
+        C=mix(C,a,smoothstep(14.,90.,d)*.55); al*=step(s.z*.999,k*1.6)*smoothstep(2.6,8.5,d); p+=(X*position.x+Y*position.y)*z*mix(1.,1.30,M); gl_Position=al<.01?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(p,1.); }`,
+    fragmentShader: `varying vec3 C; varying vec2 u; varying float L,al; uniform float f; void main(){ vec3 c=C; float a=al;
+        if(L<.5){ float y=u.y, w=.80*pow(max(0.,1.-y*y),.62)*(1.-.30*y)+.035*step(y,-.72), x=abs(u.x), e=fwidth(x)+.02; a*=1.-smoothstep(w-e,w+e,x); c*=u.x>0.?1.10:.84; c*=1.-.30*(1.-smoothstep(.02,.02+e*2.,x)); }
+        else if(L>1.5){ float x=1.-u.x*u.x; a*=x*x*(1.-u.y*u.y); }
+        if(a<.01) discard; gl_FragColor=vec4(c+f*.25,a); ${OUT} }` })); this.bits.frustumCulled = false; this.bits.visible = false; this.bits.renderOrder = 8; this.g.add(this.bits);
+    // Rollos de heno arrastrados por fuera de la zona de combate
+    const n = this.n = [5, 7, 9, 12][q.id], bg = bale(1.7, 2.9, true); this.roll = new THREE.InstancedMesh(bg, new THREE.MeshLambertMaterial({ color: '#f3dc9c', emissive: '#4a3c1c' }), n); this.roll.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.roll.frustumCulled = false; this.roll.visible = false; this.roll.userData.dyn = true; this.g.add(this.roll); this.M = new THREE.Matrix4(); this.p = new THREE.Vector3(); this.E = new THREE.Euler(); this.Q = new THREE.Quaternion(); this.s = new THREE.Vector3();
+  }
+  /** Devuelve 1 cuando cae un rayo, para que suene el trueno. */
+  update(t, dt, match, cam, calm) {
+    const st = match.storm, k = st?.k || 0, on = !!st?.on, U = this.u; let bolt = 0; if (st !== this.st) { this.st = st; this.fl = 0; this.nx = 5; U.g.value = U.m.value = U.w.value = 0; }
+    U.t.value += dt; U.k.value = k; U.w.value += dt * (4 + k * 22); if (cam) U.c.value.copy(cam.position); const to = (o, v, e) => { o.value += (v - o.value) * Math.min(1, dt * e); };
+    if (on) { U.g.value = Math.min(1, U.g.value + dt / 2.4); to(U.m, 1, .9); to(U.r, st.edge / 40, 1.5); } else U.r.value = S.edge / 40;
+    if (cam) to(U.z, Math.hypot(cam.position.x, cam.position.z) < 46 && cam.position.y > 8 ? 1 : 0, 3);
+    for (const m of this.wall) m.visible = on; this.bits.visible = this.jir.visible = k > .02; this.roll.visible = on;
+    if (on) { for (let i = 0; i < this.n; i++) { const a = i / this.n * 6.283 * 2.4 + U.t.value * (.62 + (i % 3) * .1), y = 12 + ((i * 7.3 + U.t.value * 1.7) % 30), e = Math.min(1, (y - 12) / 4, (42 - y) / 4) * U.g.value, R = (y < 27 ? 30 + (y - 12) * 1.25 : 48.7 + (y - 27) * .45) * U.r.value; this.p.set(Math.sin(a) * R, y, Math.cos(a) * R); const near = cam ? Math.max(0, Math.min(1, (this.p.distanceTo(cam.position) - 9) / 8)) : 1; /* nunca pasan pegados a la cámara */ this.Q.setFromEuler(this.E.set(a * 2 + i, a, U.t.value * 1.4 + i)); this.roll.setMatrixAt(i, this.M.compose(this.p, this.Q, this.s.setScalar(Math.max(.001, e * near * (.75 + (i % 4) * .16))))); } this.roll.instanceMatrix.needsUpdate = true; }
+    if (k > .55 && !calm && (this.nx -= dt) <= 0) { this.nx = 6 + Math.random() * 7; this.fl = 1; bolt = 1; } this.fl *= Math.exp(-3.4 * dt); if (this.fl < .01) this.fl = 0; U.f.value = this.fl;
+    if (Math.abs(k - this.k) > .004 || this.fl || this.lf) { this.k = k; this.lf = this.fl; this.apply(k, this.fl); } return bolt;
+  }
+  /** Luz y aire de tormenta. Con k = 0 deja todo exactamente como estaba. El aire se cierra poco: a 30 m apenas vela un 10 %, para que nadie se pierda de vista. */
+  apply(k, f) { const L = this.light; this.key.intensity = this.i0 * (1 - .46 * k) + f * 2.2; this.key.color.copy(this.c0).lerp(KEY, k); L.hemi.intensity = this.hi0 * (1 - .06 * k) + f * .5; L.hemi.color.copy(this.h0).lerp(HEMI, k); L.hemi.groundColor.copy(this.hg).lerp(SUELO, k * .6); this.scene.environmentIntensity = this.e0; this.fog.color.copy(this.f0).lerp(AIRE, Math.min(1, k * 1.2)); this.fog.near = this.fn + (.0072 - this.fn) * k * k; this.sky.U.st.value = k; this.sky.U.fl.value = f; }
+  clear() { this.apply(0, 0); this.k = -1; this.rt?.dispose(); this.rt = null; }
+}
