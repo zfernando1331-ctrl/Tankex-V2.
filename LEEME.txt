@@ -1,0 +1,13 @@
+TANK ARENA: SKY WARS - version publicada 1798672345-782b (30-dic-2026)
+Incluye los 4 modos y el mapa nuevo de Zona de Combate: Fortaleza de Cristal.
+
+Como jugarlo desde estos archivos:
+- No abras index.html con doble clic: el juego usa modulos y el navegador los bloquea desde "archivo local".
+- Opcion rapida en computadora: abre una terminal dentro de esta carpeta y ejecuta
+      python3 -m http.server 8000
+  luego entra a http://localhost:8000
+- O sube la carpeta completa a cualquier hosting estatico (Netlify, GitHub Pages, itch.io, etc.).
+- Necesita internet: el motor 3D (three.js 0.180) se descarga de cdn.jsdelivr.net.
+
+Contenido: index.html, js/ (codigo), art/ (imagenes y texturas), snd/ (audio).
+No se incluye la carpeta "respaldo/" (copia vieja del sistema de personajes anterior; el juego no la usa).
